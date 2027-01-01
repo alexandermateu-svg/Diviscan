@@ -1,7 +1,5 @@
 import io
 import csv
-import math
-from datetime import datetime, timedelta
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -52,9 +50,7 @@ def parse_sv_number(val) -> float:
     s = str(val).strip()
     if s in ("", "-", "–", "N/A", "nan", "None"):
         return 0.0
-    # Ta bort mellanslag, non-breaking space och valutasymboler
     s = s.replace("\u00a0", "").replace(" ", "").replace("SEK", "").replace("kr", "").replace("%", "")
-    # Hantera både komma och punkt
     if "," in s and "." in s:
         if s.rfind(",") > s.rfind("."):
             s = s.replace(".", "").replace(",", ".")
@@ -75,7 +71,6 @@ def guess_yahoo_ticker(kortnamn: str, gav_sek: float, gav_orig: float, valuta: s
     t = kortnamn.strip().upper()
     valuta = str(valuta).strip().upper() if pd.notna(valuta) else ""
 
-    # Om GAV (SEK) och GAV är identiska (>0) handlas aktien sannolikt i SEK på Stockholmsbörsen
     is_sek = False
     if valuta == "SEK":
         is_sek = True
@@ -83,10 +78,8 @@ def guess_yahoo_ticker(kortnamn: str, gav_sek: float, gav_orig: float, valuta: s
         is_sek = True
 
     if is_sek:
-        # Avanza använder mellanslag för aktieslag, t.ex. "VOLV B" -> "VOLV-B.ST"
         return t.replace(" ", "-") + ".ST"
 
-    # Valutabaserade suffix om kolumnen Valuta finns i CSV:n
     suffix_map = {
         "NOK": ".OL",
         "DKK": ".CO",
@@ -97,7 +90,6 @@ def guess_yahoo_ticker(kortnamn: str, gav_sek: float, gav_orig: float, valuta: s
     if valuta in suffix_map:
         return t.replace(" ", "-") + suffix_map[valuta]
 
-    # Standard (oftast USA, t.ex. MMM, AAPL, O)
     return t.replace(" ", "-")
 
 
@@ -114,7 +106,6 @@ def parse_avanza_csv(uploaded_file) -> pd.DataFrame:
     if text is None:
         raise ValueError("Kunde inte läsa filens teckenkodning.")
 
-    # Detektera avgränsare (Avanza använder oftast semikolon ';')
     sample = text[:2048]
     delimiter = ";"
     try:
@@ -131,7 +122,6 @@ def parse_avanza_csv(uploaded_file) -> pd.DataFrame:
     df = pd.read_csv(io.StringIO(text), sep=delimiter, dtype=str)
     df.columns = [c.strip() for c in df.columns]
 
-    # Identifiera kolumner flexibelt (matchar Avanzas format: Namn, Kortnamn, Volym, Marknadsvärde, GAV (SEK), GAV)
     col_map = {}
     for c in df.columns:
         cl = c.lower()
@@ -169,7 +159,6 @@ def parse_avanza_csv(uploaded_file) -> pd.DataFrame:
             kortnamn = ""
 
         volym = parse_sv_number(row.get(col_map.get("volym", ""), 0))
-        # VIKTIGT: Marknadsvärde i Avanzas CSV är redan totalvärdet i SEK för innehavet (inte styckpris)
         marknadsvarde = parse_sv_number(row.get(col_map["marknadsvarde"], 0))
         gav_sek = parse_sv_number(row.get(col_map.get("gav_sek", ""), 0))
         gav_orig = parse_sv_number(row.get(col_map.get("gav", ""), 0))
@@ -217,15 +206,11 @@ def calc_return(close_series: pd.Series, days_back: int) -> float:
         return np.nan
     end_date = s.index[-1]
     target_date = end_date - pd.Timedelta(days=days_back)
-    # Tillåt att historiken börjar max 15 dagar efter target_date för kortare perioder, 45 dagar för längre
     tolerance = 15 if days_back <= 185 else 45
     if s.index[0] > target_date + pd.Timedelta(days=tolerance):
         return np.nan
     past = s[s.index <= target_date]
-    if past.empty:
-        start_price = s.iloc[0]
-    else:
-        start_price = past.iloc[-1]
+    start_price = s.iloc[0] if past.empty else past.iloc[-1]
     end_price = s.iloc[-1]
     if start_price <= 0:
         return np.nan
@@ -238,7 +223,7 @@ def calc_dividend_metrics(dividends: pd.Series) -> dict:
         "Frekvens": "Ingen",
         "3Y Growth (%)": np.nan,
         "5Y Growth (%)": np.nan,
-        "Utdelningsår (höjd)": 0,
+        "Dividend Growth (år)": 0,
         "Årlig historik": pd.Series(dtype=float),
     }
     if dividends is None or dividends.empty:
@@ -248,7 +233,6 @@ def calc_dividend_metrics(dividends: pd.Series) -> dict:
     if divs.empty:
         return result
 
-    # Ta bort tidszon för enkel hantering
     if divs.index.tz is not None:
         divs.index = divs.index.tz_localize(None)
 
@@ -264,12 +248,10 @@ def calc_dividend_metrics(dividends: pd.Series) -> dict:
     elif n_recent == 1:
         result["Frekvens"] = "Årsvis"
     else:
-        # Kontrollera senaste 2 åren ifall utdelningen nyligen pausats/betalas årsvis
         last_2y = divs[divs.index >= (now - pd.Timedelta(days=730))]
         if len(last_2y) >= 1:
             result["Frekvens"] = "Årsvis"
 
-    # Summera per kalenderår (exkludera innevarande ofullständiga år för CAGR och streak)
     annual = divs.groupby(divs.index.year).sum().sort_index()
     result["Årlig historik"] = annual
 
@@ -281,17 +263,14 @@ def calc_dividend_metrics(dividends: pd.Series) -> dict:
     last_full_year = completed.index[-1]
     last_val = completed.loc[last_full_year]
 
-    # 3Y CAGR
     y3 = last_full_year - 3
     if y3 in completed.index and completed.loc[y3] > 0 and last_val > 0:
         result["3Y Growth (%)"] = ((last_val / completed.loc[y3]) ** (1 / 3) - 1) * 100.0
 
-    # 5Y CAGR
     y5 = last_full_year - 5
     if y5 in completed.index and completed.loc[y5] > 0 and last_val > 0:
         result["5Y Growth (%)"] = ((last_val / completed.loc[y5]) ** (1 / 5) - 1) * 100.0
 
-    # Antal sammanhängande år med höjd (eller bibehållen inom 0,1% avrundning) utdelning
     years_sorted = sorted(completed.index.tolist(), reverse=True)
     streak = 0
     for i in range(len(years_sorted) - 1):
@@ -303,7 +282,7 @@ def calc_dividend_metrics(dividends: pd.Series) -> dict:
             streak += 1
         else:
             break
-    result["Utdelningsår (höjd)"] = streak
+    result["Dividend Growth (år)"] = streak
     return result
 
 
@@ -316,8 +295,11 @@ def fetch_stock_data(ticker: str) -> dict | None:
     try:
         t = yf.Ticker(ticker)
         info = t.info or {}
-        if not info or (info.get("regularMarketPrice") is None and info.get("currentPrice") is None and info.get("previousClose") is None):
-            # Försök hämta historik som backup
+        if not info or (
+            info.get("regularMarketPrice") is None
+            and info.get("currentPrice") is None
+            and info.get("previousClose") is None
+        ):
             hist = t.history(period="10y", auto_adjust=True)
             if hist.empty:
                 return None
@@ -331,16 +313,12 @@ def fetch_stock_data(ticker: str) -> dict | None:
         if price is None and not close.empty:
             price = float(close.iloc[-1])
 
-        # DA (Trailing) och FWD (Forward)
-        # yfinance returnerar ibland dividendYield i procent (t.ex. 3.15) eller decimal (0.0315) beroende på version
         raw_fwd = info.get("dividendYield")
         raw_trail = info.get("trailingAnnualDividendYield")
 
         def normalize_yield(val, rate, px):
             if val is not None and not pd.isna(val):
                 v = float(val)
-                # Om värdet > 0.50 antar vi att yfinance redan gav det i procent (t.ex. 3.25)
-                # förutom extrema fall, så vi korskollar mot rate/px om möjligt
                 if rate and px and px > 0:
                     calc = (rate / px) * 100.0
                     if abs(v - calc) < abs(v * 100.0 - calc):
@@ -366,7 +344,6 @@ def fetch_stock_data(ticker: str) -> dict | None:
 
         div_metrics = calc_dividend_metrics(divs)
 
-        # Kursutveckling
         if not close.empty and close.index.tz is not None:
             close.index = close.index.tz_localize(None)
 
@@ -383,8 +360,8 @@ def fetch_stock_data(ticker: str) -> dict | None:
             "Payout Ratio (%)": round(payout_pct, 1) if not pd.isna(payout_pct) else np.nan,
             "3Y Growth (%)": round(div_metrics["3Y Growth (%)"], 2) if not pd.isna(div_metrics["3Y Growth (%)"]) else np.nan,
             "5Y Growth (%)": round(div_metrics["5Y Growth (%)"], 2) if not pd.isna(div_metrics["5Y Growth (%)"]) else np.nan,
-            "Utdelningsår": int(div_metrics["Utdelningsår (höjd)"]),
-            "Frekvens": div_metrics["Frekvens"],
+            "Dividend Growth (år)": int(div_metrics["Dividend Growth (år)"]),
+            "Dividend Frequency": div_metrics["Frekvens"],
             "P/E": round(float(pe), 2) if (pe is not None and not pd.isna(pe)) else np.nan,
             "FWD P/E": round(float(fwd_pe), 2) if (fwd_pe is not None and not pd.isna(fwd_pe)) else np.nan,
             "1 mån (%)": round(calc_return(close, 30), 1),
@@ -442,8 +419,8 @@ def add_sector_medians(df: pd.DataFrame) -> pd.DataFrame:
         return df
     df = df.copy()
     sector_med = df.groupby("Sektor")["DA (%)"].transform("median")
-    df["Sektormedian DA (%)"] = sector_med.round(2)
-    df["Vs Sektormedian (%-enh)"] = (df["DA (%)"] - df["Sektormedian DA (%)"]).round(2)
+    df["Sector Median DA (%)"] = sector_med.round(2)
+    df["Vs Sector Median (%-enh)"] = (df["DA (%)"] - df["Sector Median DA (%)"]).round(2)
     return df
 
 
@@ -460,7 +437,11 @@ if "portfolio_df" not in st.session_state:
 
 def load_tickers_into_screener(tickers: list[str]):
     """Hämtar live-data från Yahoo Finance för nya tickers som inte redan är laddade."""
-    existing = set(st.session_state["screener_df"]["Ticker"].tolist()) if not st.session_state["screener_df"].empty else set()
+    existing = (
+        set(st.session_state["screener_df"]["Ticker"].tolist())
+        if not st.session_state["screener_df"].empty
+        else set()
+    )
     to_fetch = [t.strip().upper() for t in tickers if t.strip() and t.strip().upper() not in existing]
     if not to_fetch:
         return
@@ -491,6 +472,28 @@ def load_tickers_into_screener(tickers: list[str]):
         st.warning(f"Kunde inte hämta data från Yahoo Finance för: {', '.join(failed)}")
 
 
+COLUMN_CONFIG = {
+    "Kurs": st.column_config.NumberColumn(format="%.2f"),
+    "Marknadsvärde (SEK)": st.column_config.NumberColumn(format="%.0f kr"),
+    "Portföljandel (%)": st.column_config.NumberColumn(format="%.2f%%"),
+    "Est. Årsutdelning (SEK)": st.column_config.NumberColumn(format="%.0f kr"),
+    "DA (%)": st.column_config.NumberColumn(format="%.2f%%"),
+    "FWD (%)": st.column_config.NumberColumn(format="%.2f%%"),
+    "Sector Median DA (%)": st.column_config.NumberColumn(format="%.2f%%"),
+    "Vs Sector Median (%-enh)": st.column_config.NumberColumn(format="%+.2f"),
+    "Payout Ratio (%)": st.column_config.NumberColumn(format="%.1f%%"),
+    "3Y Growth (%)": st.column_config.NumberColumn(format="%.2f%%"),
+    "5Y Growth (%)": st.column_config.NumberColumn(format="%.2f%%"),
+    "P/E": st.column_config.NumberColumn(format="%.1f"),
+    "1 mån (%)": st.column_config.NumberColumn(format="%+.1f%%"),
+    "3 mån (%)": st.column_config.NumberColumn(format="%+.1f%%"),
+    "6 mån (%)": st.column_config.NumberColumn(format="%+.1f%%"),
+    "1 år (%)": st.column_config.NumberColumn(format="%+.1f%%"),
+    "3 år (%)": st.column_config.NumberColumn(format="%+.1f%%"),
+    "5 år (%)": st.column_config.NumberColumn(format="%+.1f%%"),
+    "10 år (%)": st.column_config.NumberColumn(format="%+.1f%%"),
+}
+
 # ---------------------------------------------------------
 # Huvudgränssnitt
 # ---------------------------------------------------------
@@ -511,7 +514,10 @@ with tab_screener:
     c1, c2, c3 = st.columns([2, 2, 2])
 
     with c1:
-        search_q = st.text_input("Sök bolagsnamn eller ticker (t.ex. Microsoft, Realty Income, LVMH)", key="yf_search")
+        search_q = st.text_input(
+            "Sök bolagsnamn eller ticker (t.ex. Microsoft, Realty Income, LVMH)",
+            key="yf_search"
+        )
         if search_q:
             matches = search_yahoo_tickers(search_q)
             if matches:
@@ -536,7 +542,10 @@ with tab_screener:
                 st.rerun()
 
     with c3:
-        preset_choice = st.selectbox("Eller ladda en färdig internationell lista (live från Yahoo)", list(PRESET_LISTS.keys()))
+        preset_choice = st.selectbox(
+            "Eller ladda en färdig internationell lista (live från Yahoo)",
+            list(PRESET_LISTS.keys())
+        )
         col_p1, col_p2 = st.columns(2)
         with col_p1:
             if st.button("Ladda lista", key="load_preset_btn"):
@@ -554,41 +563,39 @@ with tab_screener:
     if df_s.empty:
         st.info("Screenern är tom just nu. Sök efter bolag ovan, klistra in egna tickers eller ladda en internationell lista för att hämta färsk data från Yahoo Finance.")
     else:
-        # Filterpanel i sidomenyn
         st.sidebar.header("🎛️ Screener-filter")
         sectors = sorted(df_s["Sektor"].dropna().unique().tolist())
         sel_sectors = st.sidebar.multiselect("Sektor", sectors, default=sectors)
 
-        freqs = sorted(df_s["Frekvens"].dropna().unique().tolist())
-        sel_freqs = st.sidebar.multiselect("Utdelningsfrekvens", freqs, default=freqs)
+        freqs = sorted(df_s["Dividend Frequency"].dropna().unique().tolist())
+        sel_freqs = st.sidebar.multiselect("Dividend Frequency", freqs, default=freqs)
 
         min_da = st.sidebar.number_input("Min DA (%)", min_value=0.0, max_value=30.0, value=0.0, step=0.5)
         min_fwd = st.sidebar.number_input("Min FWD (%)", min_value=0.0, max_value=30.0, value=0.0, step=0.5)
         max_payout = st.sidebar.number_input("Max Payout Ratio (%)", min_value=0.0, max_value=500.0, value=200.0, step=5.0)
         min_g3 = st.sidebar.number_input("Min 3Y Growth (%)", min_value=-50.0, max_value=100.0, value=-50.0, step=1.0)
         min_g5 = st.sidebar.number_input("Min 5Y Growth (%)", min_value=-50.0, max_value=100.0, value=-50.0, step=1.0)
-        min_streak = st.sidebar.number_input("Min antal år med höjd utdelning", min_value=0, max_value=70, value=0, step=1)
+        min_streak = st.sidebar.number_input("Min Dividend Growth (år)", min_value=0, max_value=70, value=0, step=1)
         max_pe = st.sidebar.number_input("Max P/E (0 = inget tak)", min_value=0.0, max_value=500.0, value=0.0, step=5.0)
-        only_above_median = st.sidebar.checkbox("Endast över sektormedian (DA)", value=False)
+        only_above_median = st.sidebar.checkbox("Endast över Sector Median (DA)", value=False)
 
         mask = (
             df_s["Sektor"].isin(sel_sectors)
-            & df_s["Frekvens"].isin(sel_freqs)
+            & df_s["Dividend Frequency"].isin(sel_freqs)
             & (df_s["DA (%)"].fillna(-999) >= min_da)
             & (df_s["FWD (%)"].fillna(-999) >= min_fwd)
             & (df_s["Payout Ratio (%)"].fillna(0) <= max_payout)
             & (df_s["3Y Growth (%)"].fillna(-999) >= min_g3)
             & (df_s["5Y Growth (%)"].fillna(-999) >= min_g5)
-            & (df_s["Utdelningsår"].fillna(0) >= min_streak)
+            & (df_s["Dividend Growth (år)"].fillna(0) >= min_streak)
         )
         if max_pe > 0:
             mask &= (df_s["P/E"].fillna(9999) <= max_pe)
         if only_above_median:
-            mask &= (df_s["DA (%)"] >= df_s["Sektormedian DA (%)"])
+            mask &= (df_s["DA (%)"] >= df_s["Sector Median DA (%)"])
 
         filtered = df_s[mask].copy()
 
-        # KPI-rad
         k1, k2, k3, k4 = st.columns(4)
         k1.metric("Visade bolag", f"{len(filtered)} / {len(df_s)}")
         k2.metric("Snitt DA (%)", f"{filtered['DA (%)'].mean():.2f}%" if not filtered["DA (%)"].dropna().empty else "—")
@@ -597,40 +604,23 @@ with tab_screener:
 
         display_cols = [
             "Ticker", "Bolag", "Sektor", "Bransch", "Valuta", "Kurs",
-            "DA (%)", "FWD (%)", "Sektormedian DA (%)", "Vs Sektormedian (%-enh)",
-            "Payout Ratio (%)", "3Y Growth (%)", "5Y Growth (%)", "Utdelningsår",
-            "Frekvens", "P/E",
+            "DA (%)", "FWD (%)", "Sector Median DA (%)", "Vs Sector Median (%-enh)",
+            "Payout Ratio (%)", "3Y Growth (%)", "5Y Growth (%)", "Dividend Growth (år)",
+            "Dividend Frequency", "P/E",
             "1 mån (%)", "3 mån (%)", "6 mån (%)", "1 år (%)", "3 år (%)", "5 år (%)", "10 år (%)"
         ]
+        safe_display_cols = [c for c in display_cols if c in filtered.columns]
 
-        st.subheader(f"2. Screening-resultat (klicka på kolumnrubrik för att sortera)")
+        st.subheader("2. Screening-resultat (klicka på kolumnrubrik för att sortera)")
         st.dataframe(
-            filtered[display_cols],
+            filtered[safe_display_cols],
             use_container_width=True,
             hide_index=True,
             height=540,
-            column_config={
-                "Kurs": st.column_config.NumberColumn(format="%.2f"),
-                "DA (%)": st.column_config.NumberColumn(format="%.2f%%"),
-                "FWD (%)": st.column_config.NumberColumn(format="%.2f%%"),
-                "Sektormedian DA (%)": st.column_config.NumberColumn(format="%.2f%%"),
-                "Vs Sektormedian (%-enh)": st.column_config.NumberColumn(format="%+.2f"),
-                "Payout Ratio (%)": st.column_config.NumberColumn(format="%.1f%%"),
-                "3Y Growth (%)": st.column_config.NumberColumn(format="%.2f%%"),
-                "5Y Growth (%)": st.column_config.NumberColumn(format="%.2f%%"),
-                "P/E": st.column_config.NumberColumn(format="%.1f"),
-                "1 mån (%)": st.column_config.NumberColumn(format="%+.1f%%"),
-                "3 mån (%)": st.column_config.NumberColumn(format="%+.1f%%"),
-                "6 mån (%)": st.column_config.NumberColumn(format="%+.1f%%"),
-                "1 år (%)": st.column_config.NumberColumn(format="%+.1f%%"),
-                "3 år (%)": st.column_config.NumberColumn(format="%+.1f%%"),
-                "5 år (%)": st.column_config.NumberColumn(format="%+.1f%%"),
-                "10 år (%)": st.column_config.NumberColumn(format="%+.1f%%"),
-            }
+            column_config=COLUMN_CONFIG,
         )
 
-        # Exportera resultat
-        csv_export = filtered[display_cols].to_csv(index=False, sep=";").encode("utf-8-sig")
+        csv_export = filtered[safe_display_cols].to_csv(index=False, sep=";").encode("utf-8-sig")
         st.download_button(
             "⬇️ Exportera filtrerad tabell (CSV)",
             data=csv_export,
@@ -644,7 +634,7 @@ with tab_screener:
 # =========================================================
 with tab_portfolio:
     st.subheader("Ladda upp din Avanza innehavs-CSV")
-    st.caption("Anpassad för Avanzas kolumner: Namn, Kortnamn, Volym, Marknadsvärde, GAV (SEK), GAV. Läser Marknadsvärde direkt utan dubbelräkning.")
+    st.caption("Anpassad för Avanzas kolumner: Namn, Kortnamn, Volym, Marknadsvärde, GAV (SEK), GAV.")
 
     uploaded = st.file_uploader("Välj CSV-fil från Avanza", type=["csv", "txt"])
     if uploaded is not None:
@@ -678,7 +668,11 @@ with tab_portfolio:
             port_df,
             use_container_width=True,
             hide_index=True,
-            disabled=["Namn", "Kortnamn", "Volym", "Marknadsvärde (SEK)", "GAV (SEK)", "GAV (lokal)", "Anskaffningsvärde (SEK)", "Utveckling (SEK)", "Utveckling (%)", "Portföljandel (%)"],
+            disabled=[
+                "Namn", "Kortnamn", "Volym", "Marknadsvärde (SEK)", "GAV (SEK)",
+                "GAV (lokal)", "Anskaffningsvärde (SEK)", "Utveckling (SEK)",
+                "Utveckling (%)", "Portföljandel (%)"
+            ],
             column_config={
                 "Marknadsvärde (SEK)": st.column_config.NumberColumn(format="%.2f kr"),
                 "GAV (SEK)": st.column_config.NumberColumn(format="%.2f kr"),
@@ -690,14 +684,11 @@ with tab_portfolio:
         )
         st.session_state["portfolio_df"] = edited_port
 
-        col_btn1, col_btn2 = st.columns([1, 2])
-        with col_btn1:
-            if st.button("🔄 Hämta Yahoo-nyckeltal för hela portföljen", type="primary"):
-                tickers = [t for t in edited_port["Yahoo Ticker"].dropna().unique().tolist() if str(t).strip()]
-                load_tickers_into_screener(tickers)
-                st.success("Klart! Nyckeltalen är hämtade och syns nu nedan samt i Screener-fliken.")
+        if st.button("🔄 Hämta Yahoo-nyckeltal för hela portföljen", type="primary"):
+            tickers = [t for t in edited_port["Yahoo Ticker"].dropna().unique().tolist() if str(t).strip()]
+            load_tickers_into_screener(tickers)
+            st.success("Klart! Alla utdelnings- och nyckeltal visas nu i tabellen nedan samt i Screener-fliken.")
 
-        # Slå ihop portföljen med hämtad Yahoo-data om den finns
         if not st.session_state["screener_df"].empty:
             merged = edited_port.merge(
                 st.session_state["screener_df"],
@@ -705,15 +696,16 @@ with tab_portfolio:
                 right_on="Ticker",
                 how="left",
             )
+            # Beräkna Est. Årsutdelning direkt på merged så kolumnen alltid finns
+            merged["Est. Årsutdelning (SEK)"] = merged["Marknadsvärde (SEK)"] * (merged["DA (%)"].fillna(0) / 100.0)
             matched = merged.dropna(subset=["DA (%)"])
+
             if not matched.empty:
                 st.divider()
                 st.markdown("#### Portföljens utdelningsanalys (berikad med Yahoo Finance)")
-                # Viktad DA & uppskattad årlig utdelning i SEK
-                matched = matched.copy()
-                matched["Est. Årsutdelning (SEK)"] = matched["Marknadsvärde (SEK)"] * (matched["DA (%)"] / 100.0)
                 est_annual_div = matched["Est. Årsutdelning (SEK)"].sum()
-                weighted_da = (est_annual_div / matched["Marknadsvärde (SEK)"].sum() * 100.0) if matched["Marknadsvärde (SEK)"].sum() > 0 else 0.0
+                matched_mv = matched["Marknadsvärde (SEK)"].sum()
+                weighted_da = (est_annual_div / matched_mv * 100.0) if matched_mv > 0 else 0.0
 
                 m1, m2, m3 = st.columns(3)
                 m1.metric("Viktad DA (matchade innehav)", f"{weighted_da:.2f}%")
@@ -726,17 +718,26 @@ with tab_portfolio:
                     fig_sec = px.pie(sec_alloc, names="Sektor", values="Marknadsvärde (SEK)", title="Sektorfördelning (SEK)", hole=0.45)
                     st.plotly_chart(fig_sec, use_container_width=True)
                 with g2:
-                    freq_alloc = matched.groupby("Frekvens", as_index=False)["Est. Årsutdelning (SEK)"].sum()
-                    fig_freq = px.bar(freq_alloc, x="Frekvens", y="Est. Årsutdelning (SEK)", title="Estimerad utdelning per frekvens (SEK)")
+                    freq_alloc = matched.groupby("Dividend Frequency", as_index=False)["Est. Årsutdelning (SEK)"].sum()
+                    fig_freq = px.bar(freq_alloc, x="Dividend Frequency", y="Est. Årsutdelning (SEK)", title="Estimerad utdelning per frekvens (SEK)")
                     st.plotly_chart(fig_freq, use_container_width=True)
 
                 show_merged_cols = [
                     "Namn", "Yahoo Ticker", "Marknadsvärde (SEK)", "Portföljandel (%)",
-                    "Sektor", "DA (%)", "FWD (%)", "Sektormedian DA (%)", "Payout Ratio (%)",
-                    "3Y Growth (%)", "5Y Growth (%)", "Utdelningsår", "Frekvens", "P/E",
-                    "Est. Årsutdelning (SEK)", "1 år (%)", "5 år (%)"
+                    "Est. Årsutdelning (SEK)",
+                    "Sektor", "Bransch",
+                    "DA (%)", "FWD (%)", "Sector Median DA (%)", "Vs Sector Median (%-enh)",
+                    "Payout Ratio (%)", "3Y Growth (%)", "5Y Growth (%)",
+                    "Dividend Growth (år)", "Dividend Frequency", "P/E",
+                    "1 mån (%)", "3 mån (%)", "6 mån (%)", "1 år (%)", "3 år (%)", "5 år (%)", "10 år (%)"
                 ]
-                st.dataframe(merged[show_merged_cols], use_container_width=True, hide_index=True)
+                safe_merged_cols = [c for c in show_merged_cols if c in merged.columns]
+                st.dataframe(
+                    merged[safe_merged_cols],
+                    use_container_width=True,
+                    hide_index=True,
+                    column_config=COLUMN_CONFIG,
+                )
 
 
 # =========================================================
@@ -758,10 +759,14 @@ with tab_details:
         d1, d2, d3, d4, d5, d6 = st.columns(6)
         d1.metric("Kurs", f"{row['Kurs']:.2f} {row['Valuta']}" if not pd.isna(row["Kurs"]) else "—")
         d2.metric("DA / FWD", f"{row['DA (%)']}% / {row['FWD (%)']}%")
-        d3.metric("Sektormedian DA", f"{row['Sektormedian DA (%)']}%", delta=f"{row['Vs Sektormedian (%-enh)']:+.2f} %-enh" if not pd.isna(row["Vs Sektormedian (%-enh)"]) else None)
+        d3.metric(
+            "Sector Median DA",
+            f"{row['Sector Median DA (%)']}%",
+            delta=f"{row['Vs Sector Median (%-enh)']:+.2f} %-enh" if not pd.isna(row["Vs Sector Median (%-enh)"]) else None,
+        )
         d4.metric("Payout Ratio", f"{row['Payout Ratio (%)']}%" if not pd.isna(row["Payout Ratio (%)"]) else "—")
         d5.metric("3Y / 5Y Growth", f"{row['3Y Growth (%)']}% / {row['5Y Growth (%)']}%")
-        d6.metric("Utdelningsår / P/E", f"{row['Utdelningsår']} år • P/E {row['P/E']}")
+        d6.metric("Div Growth / P/E", f"{row['Dividend Growth (år)']} år • P/E {row['P/E']}")
 
         with st.spinner("Hämtar 10-årshistorik för grafer..."):
             hist, divs = fetch_charts_data(sel_ticker)
